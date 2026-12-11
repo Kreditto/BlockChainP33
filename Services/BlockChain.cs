@@ -14,8 +14,10 @@ namespace BlockChainP33.Services
         private int _difficulty = 1;
         public readonly decimal _targetBlockTime = 2; // seconds 10
         public readonly int _adjustEveryNBlocks = 2;
+        // ----------------- dz6
         private readonly decimal _initialReward = 50;   // початкова нагорода
         public readonly int _halvingInterval = 5;       // кожні 5 блоків нагорода зменшується вдвічі
+        // -----------------
         private readonly int maxTransactionsPerBlock = 5; // Maximum number of transactions per block
         public List<Block> Chain { get; set; }
         private readonly HashingService _hashingService;
@@ -40,6 +42,7 @@ namespace BlockChainP33.Services
             AddGenesisBlock();
         }
 
+        // ----------------- dz6
         public decimal GetCurrentReward()
         {
             // Індекс блоку, який буде змайнений наступним.
@@ -59,6 +62,7 @@ namespace BlockChainP33.Services
         {
             var pendingTransactions = Mempool.PeekTransactions(maxTransactionsPerBlock);
 
+            // ----------------- dz6
             var coinbaseTransaction = Transaction.CreateCoinbaseTransaction(
                 minerAddress,
                 GetCurrentReward());
