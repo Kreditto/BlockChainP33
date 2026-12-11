@@ -143,6 +143,8 @@ while (true)
     Console.WriteLine("11. Mine Block Async (background)");
     Console.WriteLine("12. Mine Block Async Parallel (background)");
     Console.WriteLine("13. Benchmark: single vs parallel");
+    Console.WriteLine("14. Demo L1: tamper amount");
+    Console.WriteLine("15. Demo L2: forge sender (Bob signs as Alice)");
     var enter = Console.ReadLine();
 
     try
@@ -211,6 +213,24 @@ while (true)
             default:
                 Console.WriteLine("Invalid option. Please try again.");
                 break;
+            case "14":
+                {
+                    var tx = transactionService.CreateTransaction(alicewallet.Address, bobwallet.Address, 10, alicewallet);
+                    Console.WriteLine("Signed transaction for 10 coins. Tampering amount -> 1000...");
+                    tx.Amount = 1000;
+                    var r = blockChainService4.Mempool.AddTransaction(tx);
+                    Console.WriteLine(r.isValid ? "!!! ACCEPTED (bad)" : $"Rejected: {r.errorMessage}");
+                    break;
+                }
+            case "15":
+                {
+                    // From = Alice, але ключ і підпис Боба
+                    var forged = new Transaction(alicewallet.Address, bobwallet.Address, 10, bobwallet.PublicKey);
+                    forged.Signature = bobwallet.Sign(forged.GetDataToSign());
+                    var r = blockChainService4.Mempool.AddTransaction(forged);
+                    Console.WriteLine(r.isValid ? "!!! ACCEPTED (bad)" : $"Rejected: {r.errorMessage}");
+                    break;
+                }
         }
     }
     catch (Exception ex)

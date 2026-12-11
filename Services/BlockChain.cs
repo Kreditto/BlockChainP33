@@ -163,6 +163,12 @@ namespace BlockChainP33.Services
                 {
                     return false;
                 }
+                // Перевірка підписів в блоках
+                foreach (var tx in currentBlock.Transactions)
+                {
+                    if (!tx.IsCoinbase && !_transactionService.ValidateTransaction(tx).isValid)
+                        return false;
+                }
             }
             return true;
         }

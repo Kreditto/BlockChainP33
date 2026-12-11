@@ -52,6 +52,10 @@ namespace BlockChainP33.Services
             {
                 return (false, "Invalid signature.");
             }
+            if (_walletService.GetAddress(transaction.PublicKey) != transaction.From)
+            {
+                return (false, "Public key does not match sender address.");
+            }
             return (true, string.Empty);
 
         }
