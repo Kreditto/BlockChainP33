@@ -8,6 +8,8 @@ var tempListTransaction = new List<Transaction>();
 var transactionService = new TransactionService();
 var walletService = new WalletService();
 var balanceService = new BalanceService();
+// Окремий сервіс для бенчмарку
+var benchmarkMiningService = new MiningService(new HashingService());
 
 var alicewallet = walletService.CreateWallet("Alice");
 var bobwallet = walletService.CreateWallet("Bob");
@@ -15,6 +17,12 @@ var charliewallet = walletService.CreateWallet("Charlie");
 
 void MineBlock()
 {
+    if (blockChainService4.IsMining)
+    {
+        Console.WriteLine("Mining is already in progress in background. Please wait.");
+        return;
+    }
+
     var sw = Stopwatch.StartNew();
     blockChainService4.MineBlock(alicewallet.Address, alicewallet.Name);
     sw.Stop();
@@ -30,6 +38,96 @@ void MineBlock()
     tempListTransaction.Clear();
 }
 
+// Фоновий майнінг: меню залишається доступним, поки шукається хеш
+async Task MineBlockInBackgroundAsync(bool parallel)
+{
+    try
+    {
+        var sw = Stopwatch.StartNew();
+        var miningTask = blockChainService4.MineBlockAsync(alicewallet.Address, alicewallet.Name, parallel);
+        Console.WriteLine(parallel
+            ? $"Parallel mining started in background ({Environment.ProcessorCount} threads). Menu is still available."
+            : "Mining started in background. Menu is still available.");
+
+        await miningTask;
+        sw.Stop();
+
+        var block = blockChainService4.Chain.Last();
+        Console.WriteLine();
+        Console.WriteLine($">>> [Background] Block #{block.Index} mined! Mode: {(parallel ? "parallel" : "single-thread")}");
+        Console.WriteLine($">>>   Author: {block.Author}, Difficulty: {block.Difficulty}, Nonce: {block.Nonce}");
+        Console.WriteLine($">>>   Time: {sw.Elapsed.TotalSeconds:F3} s");
+        Console.WriteLine($">>>   Hash: {block.Hash}");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($">>> [Background] Mining error: {ex.Message}");
+    }
+}
+
+// Тестовий блок з однаковими даними для обох варіантів майнінгу
+Block CreateBenchmarkBlock(int round, int difficulty)
+{
+    return new Block
+    {
+        Index = round,
+        Transactions = new List<Transaction>(),
+        PrevHash = $"benchmark-{round}",
+        TimeStamp = new DateTime(2026, 1, 1),
+        Difficulty = difficulty,
+        Author = "Benchmark"
+    };
+}
+
+// Порівняння звичайного та багатопотокового майнінгу за однакової складності
+void RunBenchmark()
+{
+    if (blockChainService4.IsMining)
+    {
+        Console.WriteLine("Wait until background mining finishes, otherwise the results will be inaccurate.");
+        return;
+    }
+
+    Console.Write("Enter difficulty (recommended 4-6): ");
+    if (!int.TryParse(Console.ReadLine(), out var difficulty) || difficulty < 1 || difficulty > 7)
+    {
+        Console.WriteLine("Invalid difficulty.");
+        return;
+    }
+
+    const int rounds = 3;
+    int threads = Environment.ProcessorCount;
+    decimal totalSingle = 0;
+    decimal totalParallel = 0;
+
+    Console.WriteLine($"Benchmark: difficulty {difficulty}, {rounds} rounds, {threads} threads");
+    Console.WriteLine(new string('-', 70));
+
+    for (int round = 1; round <= rounds; round++)
+    {
+        var singleBlock = CreateBenchmarkBlock(round, difficulty);
+        benchmarkMiningService.MineBlock(singleBlock, difficulty, showProgress: false);
+
+        var parallelBlock = CreateBenchmarkBlock(round, difficulty);
+        benchmarkMiningService.MineBlockParallel(parallelBlock, difficulty, threads, showProgress: false);
+
+        totalSingle += singleBlock.MiningDuration;
+        totalParallel += parallelBlock.MiningDuration;
+
+        Console.WriteLine($"Round {round}: single {singleBlock.MiningDuration:F3} s (nonce {singleBlock.Nonce}) | " +
+                          $"parallel {parallelBlock.MiningDuration:F3} s (nonce {parallelBlock.Nonce})");
+    }
+
+    var avgSingle = totalSingle / rounds;
+    var avgParallel = totalParallel / rounds;
+
+    Console.WriteLine(new string('-', 70));
+    Console.WriteLine($"Average single-thread: {avgSingle:F3} s");
+    Console.WriteLine($"Average parallel:      {avgParallel:F3} s");
+    if (avgParallel > 0)
+        Console.WriteLine($"Speedup: x{avgSingle / avgParallel:F2}");
+}
+
 while (true)
 {
     Console.WriteLine("Select an option:");
@@ -42,7 +140,9 @@ while (true)
     Console.WriteLine("7. Display Wallet Balances");
     Console.WriteLine("8. Print Transaction History");
     Console.WriteLine("9. Exit");
-    Console.WriteLine("10 author test)");
+    Console.WriteLine("11. Mine Block Async (background)");
+    Console.WriteLine("12. Mine Block Async Parallel (background)");
+    Console.WriteLine("13. Benchmark: single vs parallel");
     var enter = Console.ReadLine();
 
     try
@@ -96,6 +196,21 @@ while (true)
                 break;
             case "9":
                 return;
+            case "11":
+            case "12":
+                if (blockChainService4.IsMining)
+                {
+                    Console.WriteLine("Mining is already in progress. Please wait.");
+                    break;
+                }
+                _ = MineBlockInBackgroundAsync(parallel: enter == "12");
+                break;
+            case "13":
+                RunBenchmark();
+                break;
+            default:
+                Console.WriteLine("Invalid option. Please try again.");
+                break;
         }
     }
     catch (Exception ex)

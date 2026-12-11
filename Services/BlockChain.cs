@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.ConstrainedExecution;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace BlockChainP33.Services
 {
@@ -22,13 +24,18 @@ namespace BlockChainP33.Services
         private readonly BalanceService _balanceService;
         public Mempool Mempool { get; private set; }
         private readonly TransactionService _transactionService;
+
+        // 1 — якщо зараз іде фоновий майнінг, 0 — якщо ні
+        private int _isMining = 0;
+        public bool IsMining => _isMining == 1;
+
         public BlockChain()
         {
             Chain = new List<Block>();
             _hashingService = new HashingService();
             _miningService = new MiningService(_hashingService);
             _transactionService = new TransactionService();
-             Mempool = new Mempool(_transactionService);
+            Mempool = new Mempool(_transactionService);
             _balanceService = new BalanceService();
             AddGenesisBlock();
         }
@@ -48,7 +55,7 @@ namespace BlockChainP33.Services
             return reward;
         }
 
-        public void MineBlock(string minerAddress, string author = "Unknown")
+        public void MineBlock(string minerAddress, string author = "Unknown", bool parallel = false)
         {
             var pendingTransactions = Mempool.PeekTransactions(maxTransactionsPerBlock);
 
@@ -57,8 +64,25 @@ namespace BlockChainP33.Services
                 GetCurrentReward());
 
             pendingTransactions.Insert(0, coinbaseTransaction);
-            AddBlock(pendingTransactions, author);
+            AddBlock(pendingTransactions, author, parallel);
             Mempool.RemoveTransactions(pendingTransactions);
+        }
+
+        // Асинхронний майнінг: пошук хешу виконується у фоні, програма залишається доступною
+        public async Task MineBlockAsync(string minerAddress, string author = "Unknown", bool parallel = false)
+        {
+            // Не дозволяємо запустити два майнінги одночасно
+            if (Interlocked.Exchange(ref _isMining, 1) == 1)
+                throw new InvalidOperationException("Mining is already in progress.");
+
+            try
+            {
+                await Task.Run(() => MineBlock(minerAddress, author, parallel));
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _isMining, 0);
+            }
         }
 
         private void AddGenesisBlock()
@@ -75,8 +99,8 @@ namespace BlockChainP33.Services
             Chain.Add(genesisBlock);
         }
 
-        private void AddBlock(List<Transaction> transactions, string author)
-        { 
+        private void AddBlock(List<Transaction> transactions, string author, bool parallel = false)
+        {
 
             // Перевірка валідності транзакцій перед додаванням блоку
             foreach (var tx in transactions)
@@ -89,10 +113,10 @@ namespace BlockChainP33.Services
                 var isValid = _transactionService.ValidateTransaction(tx);
                 if (!isValid.isValid)
                     throw new ArgumentException($"Invalid transaction: {isValid.errorMessage}");
-                
+
                 var balanceCheck = _transactionService.ValidateBalance(tx, Chain, Mempool.Pending.ToList());
                 if (!balanceCheck.isValid)
-                throw new ArgumentException($"Invalid transaction: {balanceCheck.errorMessage}");
+                    throw new ArgumentException($"Invalid transaction: {balanceCheck.errorMessage}");
             }
             var transactionCopy = new List<Transaction>(transactions);
             //todo Додати перевірку на наявність coinbase транзакції в списку транзакцій.Якщо її немає, створити нову coinbase транзакція для майнера і додати її до списку транзакцій.
@@ -109,16 +133,19 @@ namespace BlockChainP33.Services
                 Author = author
             };
 
+            if (parallel)
+                _miningService.MineBlockParallel(newBlock, _difficulty);
+            else
+                _miningService.MineBlock(newBlock, _difficulty);
 
-            _miningService.MineBlock(newBlock, _difficulty);
             Chain.Add(newBlock);
             AdjustDifficulty();
         }
-        
 
-    public bool IsChainValid()
-        { 
-            for (int i = 1; i<Chain.Count; i++)
+
+        public bool IsChainValid()
+        {
+            for (int i = 1; i < Chain.Count; i++)
             {
                 var currentBlock = Chain[i];
                 var previousBlock = Chain[i - 1];
@@ -129,7 +156,7 @@ namespace BlockChainP33.Services
                 }
                 // Перевірка хешу попереднього блоку
                 if (currentBlock.PrevHash != previousBlock.Hash)
-                { 
+                {
                     return false;
                 }
                 if (currentBlock.Hash.Substring(0, currentBlock.Difficulty) != new string('0', currentBlock.Difficulty))

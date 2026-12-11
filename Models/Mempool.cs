@@ -15,16 +15,25 @@ namespace BlockChainP33.Models
 
         private readonly TransactionService _transactionService;
 
+        //Об'єкт для блокування: майнінг іде у фоновому потоці, а транзакції додаються з меню
+        private readonly object _lock = new object();
+
         public Mempool(TransactionService transactionService)
         {
             _transactions = new List<Transaction>();
             _transactionService = transactionService;
         }
-        
+
         //Кількість транзакцій у мемпулі
-        public int Count => _transactions.Count;
-        //Повертає список транзакцій у мемпулі у вигляді IReadOnlyList, щоб запобігти зміні колекції ззовні
-        public IReadOnlyList<Transaction> Pending => _transactions.AsReadOnly();
+        public int Count
+        {
+            get { lock (_lock) { return _transactions.Count; } }
+        }
+        //Повертає копію списку транзакцій, щоб її можна було безпечно перебирати, поки інший потік змінює мемпул
+        public IReadOnlyList<Transaction> Pending
+        {
+            get { lock (_lock) { return _transactions.ToList().AsReadOnly(); } }
+        }
 
         public (bool isValid, string errorMessage) AddTransaction(Transaction transaction)
         {
@@ -34,30 +43,33 @@ namespace BlockChainP33.Models
             {
                 return (false, validationResult.errorMessage);
             }
-            if (_transactions.Any(t => t.Id == transaction.Id))
+            lock (_lock)
             {
-                return (false, "Transaction already exists in the mempool.");
+                if (_transactions.Any(t => t.Id == transaction.Id))
+                {
+                    return (false, "Transaction already exists in the mempool.");
+                }
+                //Додавання транзакції до мемпулу
+                _transactions.Add(transaction);
             }
-            //Додавання транзакції до мемпулу
-            _transactions.Add(transaction);
             return (true, null);
         }
-        
-        public List<Transaction>PeekTransactions(int max)
+
+        public List<Transaction> PeekTransactions(int max)
         {
-            return _transactions.Take(max).ToList();
+            lock (_lock)
+            {
+                return _transactions.Take(max).ToList();
+            }
         }
 
         public void RemoveTransactions(List<Transaction> transactions)
         {
             var idsToRemove = new HashSet<string>(transactions.Select(t => t.Id));
-            _transactions.RemoveAll(t => idsToRemove.Contains(t.Id));
+            lock (_lock)
+            {
+                _transactions.RemoveAll(t => idsToRemove.Contains(t.Id));
+            }
         }
-
-
-
-
-
-
-}
+    }
 }
