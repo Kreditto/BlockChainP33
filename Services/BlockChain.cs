@@ -15,7 +15,7 @@ namespace BlockChainP33.Services
         public readonly decimal _targetBlockTime = 2; // seconds 10
         public readonly int _adjustEveryNBlocks = 2;
         // ----------------- dz6
-        private readonly decimal _initialReward = 10;   // початкова нагорода
+        private readonly decimal _initialReward = 50;   // початкова нагорода
         public readonly int _halvingInterval = 5;       // кожні 5 блоків нагорода зменшується вдвічі
         // -----------------
         private readonly int maxTransactionsPerBlock = 5; // Maximum number of transactions per block
@@ -60,6 +60,10 @@ namespace BlockChainP33.Services
 
         public void MineBlock(string minerAddress, string author = "Unknown", bool parallel = false)
         {
+            var removed = Mempool.RemoveExpired();
+            if (removed > 0)
+            { Console.WriteLine($"[Mempool] Removed {removed} expired transaction(s) before mining."); }
+
             var pendingTransactions = Mempool.PeekTransactions(maxTransactionsPerBlock);
 
             // ----------------- dz6
@@ -118,7 +122,9 @@ namespace BlockChainP33.Services
                 if (!isValid.isValid)
                     throw new ArgumentException($"Invalid transaction: {isValid.errorMessage}");
 
-                var balanceCheck = _transactionService.ValidateBalance(tx, Chain, Mempool.Pending.ToList());
+                // Враховуємо лише транзакції, які йдуть РАНІШЕ в цьому ж блоці а не весь Mempool, де вже лежить сама tx)
+                var earlierInBlock = transactions.TakeWhile(t => t.Id != tx.Id).ToList();
+                var balanceCheck = _transactionService.ValidateBalance(tx, Chain, earlierInBlock);
                 if (!balanceCheck.isValid)
                     throw new ArgumentException($"Invalid transaction: {balanceCheck.errorMessage}");
             }
@@ -210,6 +216,34 @@ namespace BlockChainP33.Services
                 .Sum(t => t.Amount);
         }
 
+
+        public (bool isValid, string errorMessage) AddTransaction(Transaction tx)
+        {
+            var removed = Mempool.RemoveExpired();
+            if (removed > 0)
+                Console.WriteLine($"[Mempool] Removed {removed} expired transaction(s) (older than {Mempool.TransactionTtl.TotalSeconds:F0} s).");
+
+            var validation = _transactionService.ValidateTransaction(tx);
+            if (!validation.isValid)
+                return validation;
+
+            if (!_transactionService.HasSufficientBalance(tx.From, tx.Amount, Chain, Mempool.Pending.ToList()))
+                return (false, "Insufficient available balance (part of the funds is reserved by pending transactions).");
+
+            return Mempool.AddTransaction(tx);
+        }
+
+        // Сума, зарезервована транзакціями відправника в мемпулі
+        public decimal GetReservedAmount(string address)
+        {
+            return Mempool.Pending.Where(t => t.From == address).Sum(t => t.Amount);
+        }
+
+        // Баланс, яким можна розпоряджатись просто зараз
+        public decimal GetAvailableBalance(string address)
+        {
+            return GetBalance(address) - GetReservedAmount(address);
+        }
 
 
     }

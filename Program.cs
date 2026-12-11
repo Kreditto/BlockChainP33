@@ -1,5 +1,4 @@
-﻿using BlockChainP33;
-using BlockChainP33.Models;
+﻿using BlockChainP33.Models;
 using BlockChainP33.Services;
 using System.Diagnostics;
 
@@ -14,6 +13,8 @@ var benchmarkMiningService = new MiningService(new HashingService());
 var alicewallet = walletService.CreateWallet("Alice");
 var bobwallet = walletService.CreateWallet("Bob");
 var charliewallet = walletService.CreateWallet("Charlie");
+
+blockChainService4.Mempool.TransactionTtl = TimeSpan.FromSeconds(60);
 
 void MineBlock()
 {
@@ -128,6 +129,43 @@ void RunBenchmark()
         Console.WriteLine($"Speedup: x{avgSingle / avgParallel:F2}");
 }
 
+// Демо dz8
+void DemoReservedFunds()
+{
+    if (blockChainService4.IsMining)
+    {
+        Console.WriteLine("Wait until background mining finishes.");
+        return;
+    }
+
+    var available = blockChainService4.GetAvailableBalance(alicewallet.Address);
+    if (available <= 0)
+    {
+        Console.WriteLine("Alice has no available coins. Mine a block first (option 1).");
+        return;
+    }
+
+    var tx1 = transactionService.CreateTransaction(alicewallet.Address, bobwallet.Address, available, alicewallet);
+    var r1 = blockChainService4.AddTransaction(tx1);
+    Console.WriteLine($"Step 1. Send {available} to Bob: {(r1.isValid ? "added to mempool" : r1.errorMessage)}");
+    Console.WriteLine($"        Reserved: {blockChainService4.GetReservedAmount(alicewallet.Address)}, available: {blockChainService4.GetAvailableBalance(alicewallet.Address)}");
+    var tx2 = transactionService.CreateTransaction(alicewallet.Address, bobwallet.Address, 1, alicewallet);
+    var r2 = blockChainService4.AddTransaction(tx2);
+    Console.WriteLine($"Step 2. Send 1 more: {(r2.isValid ? "!!! ACCEPTED (bad)" : "Rejected: " + r2.errorMessage)}");
+    var ttl = (int)blockChainService4.Mempool.TransactionTtl.TotalSeconds;
+    Console.WriteLine($"Step 3. Waiting {ttl + 1} s for tx1 to expire...");
+    for (int s = 1; s <= ttl + 1; s++)
+    {
+        Thread.Sleep(1000);
+        if (s % 10 == 0)
+            Console.WriteLine($"        ...{s} s (tx1 waiting {blockChainService4.Mempool.GetWaitTime(tx1).TotalSeconds:F0} s)");
+    }
+    var tx3 = transactionService.CreateTransaction(alicewallet.Address, bobwallet.Address, 1, alicewallet);
+    var r3 = blockChainService4.AddTransaction(tx3);
+    Console.WriteLine($"Step 4. Send 1 again: {(r3.isValid ? "added to mempool" : "!!! Rejected: " + r3.errorMessage)}");
+    Console.WriteLine($"        Expired removed in total: {blockChainService4.Mempool.TotalExpired}");
+}
+
 while (true)
 {
     Console.WriteLine("Select an option:");
@@ -146,6 +184,7 @@ while (true)
     Console.WriteLine("14. Demo L1: tamper amount");
     Console.WriteLine("15. Demo L2: forge sender (Bob signs as Alice)");
     Console.WriteLine("16. Mining Statistics");
+    Console.WriteLine("17. Demo: reserved funds + expiry");
     var enter = Console.ReadLine();
 
     try
@@ -156,32 +195,47 @@ while (true)
                 MineBlock();
                 break;
             case "2":
-                var transaction = transactionService.CreateTransaction(
-                    alicewallet.Address,
-                    bobwallet.Address,
-                    10,
-                    alicewallet);
-                var addResult = blockChainService4.Mempool.AddTransaction(transaction);
+                {
+                    var transaction = transactionService.CreateTransaction(
+                        alicewallet.Address,
+                        bobwallet.Address,
+                        10,
+                        alicewallet);
+                    // Новий метод: чистить прострочені, перевіряє підпис і баланс з урахуванням резерву
+                    var addResult = blockChainService4.AddTransaction(transaction);
 
-                if (addResult.isValid)
-                {
-                    Console.WriteLine("Transaction added to mempool.");
+                    if (addResult.isValid)
+                    {
+                        Console.WriteLine("Transaction added to mempool.");
+                    }
+                    else
+                    {
+                        Console.WriteLine($"Transaction rejected: {addResult.errorMessage}");
+                    }
+                    break;
                 }
-                else
-                {
-                    Console.WriteLine($"Transaction rejected: {addResult.errorMessage}");
-                }
-                break;
             case "3":
                 DisplayService.DisplayChain(blockChainService4);
                 break;
             case "4":
-                DisplayService.DisplayMempool(blockChainService4.Mempool.Pending.ToList());
-                break;
+                {
+                    var removedNow = blockChainService4.Mempool.RemoveExpired();
+                    var pending = blockChainService4.Mempool.Pending;
+                    var ttlSeconds = blockChainService4.Mempool.TransactionTtl.TotalSeconds;
+                    Console.WriteLine($"Pending transactions: {pending.Count} (removed now: {removedNow}, expired total: {blockChainService4.Mempool.TotalExpired})");
+                    foreach (var pt in pending)
+                    {
+                        var wait = blockChainService4.Mempool.GetWaitTime(pt);
+                        Console.WriteLine($"  {pt.From} -> {pt.To}, {pt.Amount} | waiting {wait.TotalSeconds:F0} s / {ttlSeconds:F0} s");
+                    }
+                    break;
+                }
             case "5":
-                var isValid = blockChainService4.IsChainValid();
-                Console.WriteLine($"Is chain valid? {isValid}");
-                break;
+                {
+                    var isValid = blockChainService4.IsChainValid();
+                    Console.WriteLine($"Is chain valid? {isValid}");
+                    break;
+                }
             case "6":
                 for (int i = 0; i < 20; i++)
                 {
@@ -193,6 +247,7 @@ while (true)
                 Console.WriteLine($"Bob: {balanceService.GetBalance(bobwallet.Address, blockChainService4.Chain)}");
                 Console.WriteLine($"Alice: {balanceService.GetBalance(alicewallet.Address, blockChainService4.Chain)}");
                 Console.WriteLine($"Charlie: {balanceService.GetBalance(charliewallet.Address, blockChainService4.Chain)}");
+                Console.WriteLine($"Alice reserved: {blockChainService4.GetReservedAmount(alicewallet.Address)}, available: {blockChainService4.GetAvailableBalance(alicewallet.Address)}");
                 break;
             case "8":
                 DisplayService.PrintTransactionHistory(blockChainService4, alicewallet);
@@ -210,9 +265,6 @@ while (true)
                 break;
             case "13":
                 RunBenchmark();
-                break;
-            default:
-                Console.WriteLine("Invalid option. Please try again.");
                 break;
             case "14":
                 {
@@ -242,9 +294,15 @@ while (true)
                     Console.WriteLine($"  Blocks mined (without genesis): {blockChainService4.Chain.Count - 1}");
                     Console.WriteLine($"  Coinbase transactions: {coinbaseTxs}");
                     Console.WriteLine($"  Total coins created: {blockChainService4.GetTotalCoinsCreated()}");
-                    Console.WriteLine($"  Current block reward: {blockChainService4.GetCurrentReward()}");
+                    Console.WriteLine($"  Next block reward: {blockChainService4.GetCurrentReward()}");
                     break;
                 }
+            case "17":
+                DemoReservedFunds();
+                break;
+            default:
+                Console.WriteLine("Invalid option. Please try again.");
+                break;
         }
     }
     catch (Exception ex)
