@@ -145,6 +145,7 @@ while (true)
     Console.WriteLine("13. Benchmark: single vs parallel");
     Console.WriteLine("14. Demo L1: tamper amount");
     Console.WriteLine("15. Demo L2: forge sender (Bob signs as Alice)");
+    Console.WriteLine("16. Mining Statistics");
     var enter = Console.ReadLine();
 
     try
@@ -229,6 +230,19 @@ while (true)
                     forged.Signature = bobwallet.Sign(forged.GetDataToSign());
                     var r = blockChainService4.Mempool.AddTransaction(forged);
                     Console.WriteLine(r.isValid ? "!!! ACCEPTED (bad)" : $"Rejected: {r.errorMessage}");
+                    break;
+                }
+            case "16":
+                {
+                    var coinbaseTxs = blockChainService4.Chain
+                        .SelectMany(b => b.Transactions)
+                        .Count(t => t.IsCoinbase);
+
+                    Console.WriteLine("Mining statistics:");
+                    Console.WriteLine($"  Blocks mined (without genesis): {blockChainService4.Chain.Count - 1}");
+                    Console.WriteLine($"  Coinbase transactions: {coinbaseTxs}");
+                    Console.WriteLine($"  Total coins created: {blockChainService4.GetTotalCoinsCreated()}");
+                    Console.WriteLine($"  Current block reward: {blockChainService4.GetCurrentReward()}");
                     break;
                 }
         }

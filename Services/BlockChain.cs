@@ -15,7 +15,7 @@ namespace BlockChainP33.Services
         public readonly decimal _targetBlockTime = 2; // seconds 10
         public readonly int _adjustEveryNBlocks = 2;
         // ----------------- dz6
-        private readonly decimal _initialReward = 50;   // початкова нагорода
+        private readonly decimal _initialReward = 10;   // початкова нагорода
         public readonly int _halvingInterval = 5;       // кожні 5 блоків нагорода зменшується вдвічі
         // -----------------
         private readonly int maxTransactionsPerBlock = 5; // Maximum number of transactions per block
@@ -199,6 +199,15 @@ namespace BlockChainP33.Services
         public decimal GetBalance(string address)
         {
             return _balanceService.GetBalance(address, Chain);
+        }
+
+        // Скільки монет створено в усьому блокчейні 
+        public decimal GetTotalCoinsCreated()
+        {
+            return Chain
+                .SelectMany(b => b.Transactions)
+                .Where(t => t.IsCoinbase)
+                .Sum(t => t.Amount);
         }
 
 
