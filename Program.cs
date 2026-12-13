@@ -9,12 +9,63 @@ var tempListTransaction = new List<Transaction>();
 var transactionService = new TransactionService();
 var walletService = new WalletService();
 var balanceService = new BalanceService();
+var walletManager = new WalletManager();
 // Окремий сервіс для бенчмарку
 var benchmarkMiningService = new MiningService(new HashingService());
 
 var alicewallet = walletService.CreateWallet("Alice");
 var bobwallet = walletService.CreateWallet("Bob");
 var charliewallet = walletService.CreateWallet("Charlie");
+
+// Список гаманців: адреса, підтверджений, зарезервований і доступний баланс
+void ListWallets()
+{
+    if (walletManager.Wallets.Count == 0)
+    {
+        Console.WriteLine("No wallets yet. Use option 29.");
+        return;
+    }
+
+    for (int i = 0; i < walletManager.Wallets.Count; i++)
+    {
+        var w = walletManager.Wallets[i];
+        var mark = w == walletManager.Active ? "*" : " ";
+        Console.WriteLine($"{mark} {i + 1}. {w.Name}{(w == walletManager.Active ? "  [ACTIVE]" : "")}");
+        Console.WriteLine($"     Address:   {w.Address}");
+        Console.WriteLine($"     Confirmed: {blockChainService4.GetBalance(w.Address)}");
+        Console.WriteLine($"     Reserved:  {blockChainService4.GetReservedAmount(w.Address)}");
+        Console.WriteLine($"     Available: {blockChainService4.GetAvailableBalance(w.Address)}");
+    }
+}
+
+void CreateWalletMenu()
+{
+    Console.Write("Wallet name: ");
+    var wallet = walletManager.Create(Console.ReadLine() ?? string.Empty);
+    Console.WriteLine($"Wallet '{wallet.Name}' created. Address: {wallet.Address}");
+    if (walletManager.Active == wallet)
+    { Console.WriteLine("It is now the active wallet."); }
+    SaveWallets();
+}
+
+void SelectActiveWalletMenu()
+{
+    if (walletManager.Wallets.Count == 0)
+    {
+        Console.WriteLine("No wallets yet. Use option 29.");
+        return;
+    }
+
+    ListWallets();
+    Console.Write("Wallet number: ");
+    if (!int.TryParse(Console.ReadLine(), out var number) || !walletManager.SetActive(number))
+    {
+        Console.WriteLine("Invalid wallet number.");
+        return;
+    }
+    Console.WriteLine($"Active wallet: {walletManager.Active!.Name} ({walletManager.Active.Address})");
+    SaveWallets();
+}
 
 // ---- P2P: порт цієї ноди та порти інших нод (усі на 127.0.0.1)
 int myPort;
@@ -26,7 +77,91 @@ while (true)
     Console.WriteLine("Invalid port.");
 }
 
+// ---- Збереження стану: окремий каталог для кожної ноди (data/node-{порт})
+var storage = new NodeStorage(myPort);
+Console.WriteLine($"[Storage] Data directory: {storage.DirectoryPath}");
+
+void SaveWallets()
+{
+    try { storage.SaveWallets(walletManager.Wallets, walletManager.Active); }
+    catch (Exception ex) { Console.WriteLine($"[Storage] Could not save wallets: {ex.Message}"); }
+}
+
+// Автозбереження: будь-яка зміна стану (у т.ч. отримана від інших нод) одразу пишеться у файли
+void SafeSave(string what, Action save)
+{
+    try { save(); }
+    catch (Exception ex) { Console.WriteLine($"[Storage] Could not save {what}: {ex.Message}"); }
+}
+
+// Підписує ланцюг на автозбереження (викликається і для нового ланцюга після демо-сценаріїв)
+void AttachStorageHandlers(BlockChain bc)
+{
+    bc.ChainChanged += () =>
+    {
+        SafeSave("chain", () => storage.SaveChain(bc.Chain.ToList()));
+        SafeSave("mempool", () => storage.SaveMempool(bc.Mempool.Pending));
+    };
+    bc.MempoolChanged += () =>
+        SafeSave("mempool", () => storage.SaveMempool(bc.Mempool.Pending));
+}
+
+void LoadState()
+{
+    // Гаманці та активний гаманець
+    var loadedWallets = storage.LoadWallets();
+    foreach (var w in loadedWallets.Wallets)
+        walletManager.Add(w);
+    if (loadedWallets.ActiveAddress == null || !walletManager.SetActiveByAddress(loadedWallets.ActiveAddress))
+    {
+        if (walletManager.Wallets.Count > 0)
+            walletManager.SetActive(1);
+    }
+    Console.WriteLine($"[Storage] Wallets loaded: {walletManager.Wallets.Count}");
+
+    // Блокчейн: застосовується лише після повної перевірки
+    var savedChain = storage.LoadChain();
+    if (savedChain != null)
+    {
+        if (blockChainService4.TryLoadChain(savedChain, out var loadError))
+        {
+            Console.WriteLine($"[Storage] Chain loaded and verified: {blockChainService4.Chain.Count} block(s).");
+        }
+        else
+        {
+            Console.WriteLine($"[Storage] Saved chain rejected: {loadError}");
+            Console.WriteLine("[Storage] Starting with a new chain; the rejected file is set aside.");
+            storage.Quarantine("chain.json");
+        }
+    }
+
+    // Mempool: кожна транзакція перевіряється заново відносно щойно завантаженого ланцюга
+    var savedMempool = storage.LoadMempool();
+    if (savedMempool != null)
+    {
+        var accepted = blockChainService4.RestoreMempool(savedMempool);
+        Console.WriteLine($"[Storage] Mempool restored: {accepted}/{savedMempool.Count} transaction(s) passed re-validation.");
+    }
+}
+
+try { LoadState(); }
+catch (Exception ex) { Console.WriteLine($"[Storage] Load failed: {ex.Message}"); }
+
+// Якщо гаманців ще немає, створюємо перший
+if (walletManager.Wallets.Count == 0)
+{
+    var first = walletManager.Create("Wallet 1");
+    Console.WriteLine($"Created first wallet '{first.Name}': {first.Address}");
+    SaveWallets();
+}
+
 var p2pService = new P2pService(blockChainService4, myPort);
+
+// Підписки на автозбереження: після LoadState (щоб відновлення не перезаписало файли) і ДО додавання пирів
+AttachStorageHandlers(blockChainService4);
+p2pService.PeersChanged += () =>
+    SafeSave("peers", () => storage.SavePeers(p2pService.Peers));
+
 try
 {
     p2pService.StartListening();
@@ -37,15 +172,120 @@ catch (Exception ex)
     Console.WriteLine($"Could not start listening: {ex.Message}");
 }
 
-Console.Write("Enter ports of other nodes, comma separated (empty = none): ");
-foreach (var part in (Console.ReadLine() ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+foreach (var savedPeer in storage.LoadPeers())
+    p2pService.AddPeer(savedPeer.Ip, savedPeer.Port);
+Console.WriteLine($"[Storage] Peers loaded: {p2pService.Peers.Count}");
+
+Console.Write("Bootstrap node (IP:port or just port, empty = none): ");
+var bootstrapText = Console.ReadLine() ?? string.Empty;
+if (!string.IsNullOrWhiteSpace(bootstrapText))
 {
-    if (int.TryParse(part, out var peerPortValue))
-        p2pService.AddPeer("127.0.0.1", peerPortValue);
+    if (TryParseEndpoint(bootstrapText, out var bootstrapIp, out var bootstrapPort))
+        p2pService.AddPeer(bootstrapIp, bootstrapPort);
+    else
+        Console.WriteLine("Invalid address, bootstrap node ignored.");
 }
 
-// Для швидкого тесту можна тимчасово поставити 10 секунд, перед здачею лишити 60
-// blockChainService4.Mempool.TransactionTtl = TimeSpan.FromSeconds(10);
+// Початковий знімок, щоб файли існували одразу
+SafeSave("chain", () => storage.SaveChain(blockChainService4.Chain.ToList()));
+SafeSave("mempool", () => storage.SaveMempool(blockChainService4.Mempool.Pending));
+SafeSave("peers", () => storage.SavePeers(p2pService.Peers));
+SaveWallets();
+
+// ---- Підключення до мережі: достатньо однієї початкової ноди
+async Task JoinNetworkAsync()
+{
+    if (p2pService.Peers.Count == 0)
+    {
+        Console.WriteLine("[P2P] No peers known. The node works standalone (option 27 adds a peer).");
+        return;
+    }
+
+    Console.WriteLine("[P2P] 1/3 Discovering peers and announcing this node...");
+    await p2pService.DiscoverPeersAsync();
+    Console.WriteLine("[P2P] 2/3 Syncing blockchain...");
+    await p2pService.SyncChainAsync();
+    Console.WriteLine("[P2P] 3/3 Syncing mempool...");
+    await p2pService.SyncMempoolAsync();
+}
+
+await JoinNetworkAsync();
+
+// Переказ з активного гаманця на довільну валідну адресу
+void SendFromActiveWallet()
+{
+    var sender = walletManager.Active;
+    if (sender == null)
+    {
+        Console.WriteLine("No active wallet. Create one (option 29).");
+        return;
+    }
+
+    Console.WriteLine($"From: {sender.Name} ({sender.Address})");
+    Console.WriteLine($"Available: {blockChainService4.GetAvailableBalance(sender.Address)}");
+
+    Console.Write("Recipient address: ");
+    var to = (Console.ReadLine() ?? string.Empty).Trim().ToLower();
+    if (!WalletService.IsValidAddress(to))
+    {
+        Console.WriteLine("Invalid address (must be 40 hex characters).");
+        return;
+    }
+
+    Console.Write("Amount: ");
+    if (!decimal.TryParse(Console.ReadLine(), out var amount) || amount <= 0)
+    {
+        Console.WriteLine("Invalid amount.");
+        return;
+    }
+
+    Console.Write("Fee: ");
+    if (!decimal.TryParse(Console.ReadLine(), out var fee) || fee < 0)
+    {
+        Console.WriteLine("Invalid fee.");
+        return;
+    }
+
+    var tx = transactionService.CreateTransaction(sender.Address, to, amount, sender, fee);
+    var result = blockChainService4.AddTransaction(tx);
+    if (result.isValid)
+    {
+        Console.WriteLine($"Transaction {tx.Id} added to mempool ({amount} + fee {fee}). Available now: {blockChainService4.GetAvailableBalance(sender.Address)}");
+        _ = p2pService.BroadcastTransactionAsync(tx);
+    }
+    else
+    {
+        Console.WriteLine($"Transaction rejected: {result.errorMessage}");
+    }
+}
+
+// Приймає "IP:порт" або просто "порт" (тоді IP = 127.0.0.1)
+bool TryParseEndpoint(string text, out string ip, out int port)
+{
+    ip = "127.0.0.1";
+    port = 0;
+    var parts = text.Trim().Split(':', StringSplitOptions.TrimEntries);
+    if (parts.Length == 1)
+        return int.TryParse(parts[0], out port) && port is > 0 and < 65536;
+    if (parts.Length == 2 && !string.IsNullOrWhiteSpace(parts[0]))
+    {
+        ip = parts[0];
+        return int.TryParse(parts[1], out port) && port is > 0 and < 65536;
+    }
+    return false;
+}
+
+void ShowPeers()
+{
+    if (p2pService.Peers.Count == 0)
+    {
+        Console.WriteLine("No peers known.");
+        return;
+    }
+    foreach (var p in p2pService.Peers)
+        Console.WriteLine($"  {p.Ip}:{p.Port} - {p.Status}");
+    Console.WriteLine($"Total: {p2pService.Peers.Count}");
+}
 
 void MineBlock()
 {
@@ -55,14 +295,22 @@ void MineBlock()
         return;
     }
 
+    var miner = walletManager.Active;
+    if (miner == null)
+    {
+        Console.WriteLine("No active wallet. Create one (option 29).");
+        return;
+    }
+
     var sw = Stopwatch.StartNew();
-    blockChainService4.MineBlock(alicewallet.Address, alicewallet.Name);
+    blockChainService4.MineBlock(miner.Address, miner.Name);
     sw.Stop();
 
     var block = blockChainService4.Chain.Last();
 
     Console.WriteLine($"Block #{block.Index} successfully mined!");
     Console.WriteLine($"   Author:   {block.Author}");
+    Console.WriteLine($"   Reward to: {miner.Name} ({miner.Address})");
     Console.WriteLine($"   Hash:     {block.Hash}");
     Console.WriteLine($"   Time:     {sw.Elapsed.TotalSeconds:F6} s");
     Console.WriteLine($"   Attempts: {block.Nonce + 1}");
@@ -70,7 +318,7 @@ void MineBlock()
     tempListTransaction.Clear();
 
     // Повідомляємо інші ноди про новий блок
-    p2pService.SendBroadcastAsync("Block", block).GetAwaiter().GetResult();
+    p2pService.BroadcastBlockAsync(block).GetAwaiter().GetResult();
 }
 
 // Фоновий майнінг: меню залишається доступним, поки шукається хеш
@@ -79,7 +327,13 @@ async Task MineBlockInBackgroundAsync(bool parallel)
     try
     {
         var sw = Stopwatch.StartNew();
-        var miningTask = blockChainService4.MineBlockAsync(alicewallet.Address, alicewallet.Name, parallel);
+        var miner = walletManager.Active;
+        if (miner == null)
+        {
+            Console.WriteLine("No active wallet. Create one (option 29).");
+            return;
+        }
+        var miningTask = blockChainService4.MineBlockAsync(miner.Address, miner.Name, parallel);
         Console.WriteLine(parallel
             ? $"Parallel mining started in background ({Environment.ProcessorCount} threads). Menu is still available."
             : "Mining started in background. Menu is still available.");
@@ -94,7 +348,7 @@ async Task MineBlockInBackgroundAsync(bool parallel)
         Console.WriteLine($">>>   Time: {sw.Elapsed.TotalSeconds:F3} s");
         Console.WriteLine($">>>   Hash: {block.Hash}");
 
-        await p2pService.SendBroadcastAsync("Block", block);
+        await p2pService.BroadcastBlockAsync(block);
     }
     catch (Exception ex)
     {
@@ -358,6 +612,7 @@ void ResetChainWithAliceFunded(decimal target)
 {
     blockChainService4 = new BlockChain();
     p2pService.SetBlockChain(blockChainService4);
+    AttachStorageHandlers(blockChainService4);
     tamperedTx = null;
 
     int guard = 0;
@@ -534,15 +789,104 @@ async Task CheckPeersAsync()
 
 void AddPeerMenu()
 {
-    Console.Write("Peer port: ");
-    if (!int.TryParse(Console.ReadLine(), out var peerPort) || peerPort <= 0 || peerPort > 65535)
+    Console.Write("Peer (IP:port or just port): ");
+    if (!TryParseEndpoint(Console.ReadLine() ?? string.Empty, out var ip, out var port))
     {
-        Console.WriteLine("Invalid port.");
+        Console.WriteLine("Invalid address.");
         return;
     }
-    Console.WriteLine(p2pService.AddPeer("127.0.0.1", peerPort)
-        ? $"Peer 127.0.0.1:{peerPort} added."
+    Console.WriteLine(p2pService.AddPeer(ip, port)
+        ? $"Peer {ip}:{port} added."
         : "Peer already exists (or it is this node).");
+}
+
+void PrintTx(Transaction t)
+{
+    Console.WriteLine($"  Id:     {t.Id}");
+    if (t.IsCoinbase)
+        Console.WriteLine($"  Type:   coinbase, To: {t.To}, Amount: {t.Amount}");
+    else
+        Console.WriteLine($"  From:   {t.From}\n  To:     {t.To}\n  Amount: {t.Amount}, Fee: {t.Fee}");
+}
+
+// Explorer: пошук за Id у ланцюгу та в mempool
+void FindTransactionMenu()
+{
+    Console.Write("Transaction ID: ");
+    var id = (Console.ReadLine() ?? string.Empty).Trim();
+    var r = blockChainService4.FindTransaction(id);
+
+    switch (r.Status)
+    {
+        case TxStatus.NotFound:
+            Console.WriteLine("Transaction not found (neither in the chain nor in the mempool).");
+            break;
+        case TxStatus.Pending:
+            PrintTx(r.Transaction!);
+            Console.WriteLine("  Status: PENDING (in mempool, not in a block yet), confirmations: 0");
+            break;
+        case TxStatus.Confirmed:
+            PrintTx(r.Transaction!);
+            Console.WriteLine("  Status: CONFIRMED");
+            Console.WriteLine($"  Block:  #{r.Block!.Index} (position {r.TxIndex}), confirmations: {r.Confirmations}");
+            Console.WriteLine($"  Merkle proof check (local): {(blockChainService4.VerifyTransactionInChain(id) ? "VERIFIED" : "FAILED")}");
+            break;
+    }
+}
+
+// Запит Merkle Proof в іншої ноди за Id транзакції + незалежна перевірка за локальним MerkleRoot
+async Task RequestProofMenuAsync()
+{
+    var peers = p2pService.Peers;
+    if (peers.Count == 0)
+    {
+        Console.WriteLine("No peers known. Use option 27.");
+        return;
+    }
+    for (int i = 0; i < peers.Count; i++)
+        Console.WriteLine($"  {i + 1}. {peers[i].Ip}:{peers[i].Port} - {peers[i].Status}");
+
+    Console.Write($"Peer number from the list (1-{peers.Count}): ");
+    if (!int.TryParse(Console.ReadLine(), out var n) || n < 1 || n > peers.Count)
+    {
+        Console.WriteLine("Invalid peer number.");
+        return;
+    }
+    var peer = peers[n - 1];
+
+    Console.Write("Transaction ID: ");
+    var id = (Console.ReadLine() ?? string.Empty).Trim();
+    if (id.Length == 0)
+    {
+        Console.WriteLine("Empty ID.");
+        return;
+    }
+
+    var resp = await p2pService.RequestProofAsync(peer, id);
+    if (resp == null)
+    {
+        Console.WriteLine($"Peer {peer.Ip}:{peer.Port} is unreachable or sent an invalid reply.");
+        return;
+    }
+
+    switch (resp.Status)
+    {
+        case "NOT_FOUND":
+            Console.WriteLine("The peer does not know this transaction.");
+            break;
+        case "PENDING":
+            Console.WriteLine("Transaction is in the peer's mempool: it is not in a block yet, so there is no Merkle proof.");
+            break;
+        case "CONFIRMED":
+            Console.WriteLine($"Peer says: block #{resp.BlockIndex}, position {resp.TxIndex}, confirmations {resp.Confirmations}, proof steps {resp.Proof.Count}.");
+            var ok = blockChainService4.VerifyReceivedProof(id, resp.Transaction, resp.Proof,
+                resp.BlockIndex, resp.BlockHash, out var msg);
+            Console.WriteLine(ok ? $"VERIFIED: {msg}" : $"FAILED: {msg}");
+            break;
+        default:
+            Console.WriteLine($"Unknown status from peer: {resp.Status}");
+            break;
+    }
 }
 
 while (true)
@@ -575,6 +919,15 @@ while (true)
     Console.WriteLine("26. Check Peers (PING/PONG)");
     Console.WriteLine("27. Add peer");
     Console.WriteLine("28. Sync Chain");
+    Console.WriteLine("29. Create wallet");
+    Console.WriteLine("30. List wallets (balances)");
+    Console.WriteLine("31. Select active wallet");
+    Console.WriteLine("32. Send coins (from active wallet)");
+    Console.WriteLine("33. Discover peers (HELLO / PEERS)");
+    Console.WriteLine("34. Sync chain + mempool");
+    Console.WriteLine("35. Show known peers");
+    Console.WriteLine("36. Find transaction by ID (explorer)");
+    Console.WriteLine("37. Request Merkle proof from peer");
     var enter = Console.ReadLine();
 
     try
@@ -585,26 +938,8 @@ while (true)
                 MineBlock();
                 break;
             case "2":
-                {
-                    var transaction = transactionService.CreateTransaction(
-                        alicewallet.Address,
-                        bobwallet.Address,
-                        10,
-                        alicewallet,
-                        fee: 1);
-                    // Новий метод: чистить прострочені, перевіряє підпис і баланс з урахуванням резерву
-                    var addResult = blockChainService4.AddTransaction(transaction);
-
-                    if (addResult.isValid)
-                    {
-                        Console.WriteLine("Transaction added to mempool.");
-                    }
-                    else
-                    {
-                        Console.WriteLine($"Transaction rejected: {addResult.errorMessage}");
-                    }
-                    break;
-                }
+                SendFromActiveWallet();
+                break;
             case "3":
                 DisplayService.DisplayChain(blockChainService4);
                 break;
@@ -634,14 +969,15 @@ while (true)
                 }
                 break;
             case "7":
-                Console.WriteLine("Wallet Balances:");
-                Console.WriteLine($"Bob: {balanceService.GetBalance(bobwallet.Address, blockChainService4.Chain)}");
-                Console.WriteLine($"Alice: {balanceService.GetBalance(alicewallet.Address, blockChainService4.Chain)}");
-                Console.WriteLine($"Charlie: {balanceService.GetBalance(charliewallet.Address, blockChainService4.Chain)}");
-                Console.WriteLine($"Alice reserved: {blockChainService4.GetReservedAmount(alicewallet.Address)}, available: {blockChainService4.GetAvailableBalance(alicewallet.Address)}");
+                ListWallets();
                 break;
             case "8":
-                DisplayService.PrintTransactionHistory(blockChainService4, alicewallet);
+                if (walletManager.Active == null)
+                {
+                    Console.WriteLine("No active wallet.");
+                    break;
+                }
+                DisplayService.PrintTransactionHistory(blockChainService4, walletManager.Active);
                 break;
             case "9":
                 return;
@@ -723,6 +1059,34 @@ while (true)
                 break;
             case "28":
                 await p2pService.SyncChainAsync();
+                break;
+            case "29":
+                CreateWalletMenu();
+                break;
+            case "30":
+                ListWallets();
+                break;
+            case "31":
+                SelectActiveWalletMenu();
+                break;
+            case "32":
+                SendFromActiveWallet();
+                break;
+            case "33":
+                await p2pService.DiscoverPeersAsync();
+                break;
+            case "34":
+                await p2pService.SyncChainAsync();
+                await p2pService.SyncMempoolAsync();
+                break;
+            case "35":
+                ShowPeers();
+                break;
+            case "36":
+                FindTransactionMenu();
+                break;
+            case "37":
+                await RequestProofMenuAsync();
                 break;
             default:
                 Console.WriteLine("Invalid option. Please try again.");

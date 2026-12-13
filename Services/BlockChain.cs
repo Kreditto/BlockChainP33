@@ -25,6 +25,9 @@ namespace BlockChainP33.Services
         // 1 - якщо зараз іде фоновий майнінг, 0 - якщо ні
         private int _isMining = 0;
         public bool IsMining => _isMining == 1;
+        // Сповіщення для збереження стану у файли
+        public event Action? ChainChanged;     // змінився ланцюг (і, можливо, mempool)
+        public event Action? MempoolChanged;   // змінився тільки mempool
 
         // Майнінг і приймання блоків від інших вузлів не повинні змінювати ланцюг одночасно
         private readonly object _chainLock = new object();
@@ -67,7 +70,9 @@ namespace BlockChainP33.Services
         {
             lock (_chainLock)
             {
-                return MineBlockCore(minerAddress, author, parallel);
+                var block = MineBlockCore(minerAddress, author, parallel);
+                ChainChanged?.Invoke();
+                return block;
             }
         }
 
@@ -223,6 +228,13 @@ namespace BlockChainP33.Services
         // Додавання транзакції: чистимо прострочені, перевіряємо підпис і баланс з урахуванням резерву
         public (bool isValid, string errorMessage) AddTransaction(Transaction tx)
         {
+            // Coinbase створює лише майнер усередині блоку, у mempool вона потрапляти не може
+            if (tx?.IsCoinbase == true)
+                return (false, "Coinbase transactions cannot be added to the mempool.");
+
+            if (tx != null && Chain.Any(b => b.Transactions.Any(t => t.Id == tx.Id)))
+                return (false, "Transaction is already confirmed in the chain.");
+            
             var removed = Mempool.RemoveExpired();
             if (removed > 0)
                 Console.WriteLine($"[Mempool] Removed {removed} expired transaction(s) (older than {Mempool.TransactionTtl.TotalSeconds:F0} s).");
@@ -234,7 +246,10 @@ namespace BlockChainP33.Services
             if (!_balanceService.HasSufficientBalance(tx.From, tx.Amount + tx.Fee, Chain, Mempool.Pending.ToList()))
                 return (false, "Insufficient available balance (part of the funds is reserved by pending transactions).");
 
-            return Mempool.AddTransaction(tx);
+            var added = Mempool.AddTransaction(tx);
+            if (added.isValid)
+                MempoolChanged?.Invoke();
+            return added;
         }
 
         public decimal GetBalance(string address)
@@ -300,6 +315,143 @@ namespace BlockChainP33.Services
             return _merkleService.VerifyProof(block.Transactions[index], proof, block.MerkleRoot);
         }
 
+        // Застосовує ланцюг, завантажений з файлу, ТІЛЬКИ якщо він пройшов усі перевірки
+        public bool TryLoadChain(List<Block> loadedChain, out string error)
+        {
+            lock (_chainLock)
+            {
+                error = string.Empty;
+
+                if (loadedChain == null || loadedChain.Count == 0)
+                {
+                    error = "Chain is empty.";
+                    return false;
+                }
+
+                // Генезис не перевіряється в IsChainValid, тому порівнюємо з нашим відомим вручну
+                var genesis = loadedChain[0];
+                if (genesis.Hash != Chain[0].Hash
+                    || genesis.Hash != _hashingService.ComputeBlockHash(genesis)
+                    || genesis.MerkleRoot != Chain[0].MerkleRoot
+                    || genesis.Transactions == null || genesis.Transactions.Count != 0)
+                {
+                    error = "Genesis block does not match the known genesis block.";
+                    return false;
+                }
+
+                // Повна перевірка кожного блоку: хеш, PoW, зв'язок, MerkleRoot, підписи, баланси, coinbase
+                for (int i = 1; i < loadedChain.Count; i++)
+                {
+                    if (!ValidateBlock(loadedChain[i], loadedChain.Take(i).ToList(), out var blockError))
+                    {
+                        error = $"Block #{loadedChain[i].Index} is invalid: {blockError}";
+                        return false;
+                    }
+                }
+
+                Chain = new List<Block>(loadedChain);
+                _difficulty = Chain[Chain.Count - 1].Difficulty;
+                AdjustDifficulty();
+                return true;
+            }
+        }
+
+        // Повторна перевірка збережених транзакцій відносно актуального ланцюга + Повертає, скільки транзакцій прийнято в mempool.
+        public int RestoreMempool(IEnumerable<Transaction> saved)
+        {
+            var confirmedIds = Chain.SelectMany(b => b.Transactions).Select(t => t.Id).ToHashSet();
+            int accepted = 0;
+
+            foreach (var tx in saved)
+            {
+                try
+                {
+                    if (tx == null || string.IsNullOrEmpty(tx.Id))
+                        continue;
+                    if (tx.IsCoinbase || confirmedIds.Contains(tx.Id))
+                    {
+                        Console.WriteLine($"[Storage] Mempool transaction {tx.Id} dropped: coinbase or already confirmed.");
+                        continue;
+                    }
+
+                    var result = AddTransaction(tx); // підпис + баланс з урахуванням уже відновлених
+                    if (result.isValid)
+                        accepted++;
+                    else
+                        Console.WriteLine($"[Storage] Mempool transaction {tx.Id} dropped: {result.errorMessage}");
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[Storage] Mempool transaction skipped: {ex.Message}");
+                }
+            }
+            return accepted;
+        }
+
+        // Explorer: пошук по Id в ланцюгу та в mempool
+        public TransactionLookup FindTransaction(string txId)
+        {
+            if (string.IsNullOrWhiteSpace(txId))
+                return new TransactionLookup { Status = TxStatus.NotFound };
+
+            var chain = Chain.ToList(); 
+            foreach (var b in chain)
+            {
+                var i = b.Transactions.FindIndex(t => t.Id == txId);
+                if (i != -1)
+                {
+                    return new TransactionLookup
+                    {
+                        Status = TxStatus.Confirmed,
+                        Transaction = b.Transactions[i],
+                        Block = b,
+                        TxIndex = i,
+                        Confirmations = chain[^1].Index - b.Index + 1
+                    };
+                }
+            }
+
+            var pending = Mempool.Pending.FirstOrDefault(t => t.Id == txId);
+            if (pending != null)
+                return new TransactionLookup { Status = TxStatus.Pending, Transaction = pending };
+
+            return new TransactionLookup { Status = TxStatus.NotFound };
+        }
+
+        public bool VerifyReceivedProof(string expectedTxId, Transaction? tx, List<MerkleProofStep>? proof,
+                                        int blockIndex, string? peerBlockHash, out string message)
+        {
+            if (tx == null || proof == null || tx.Id != expectedTxId)
+            {
+                message = "Peer response is incomplete or contains a different transaction.";
+                return false;
+            }
+
+            var block = Chain.ToList().FirstOrDefault(b => b.Index == blockIndex);
+            if (block == null)
+            {
+                message = $"Block #{blockIndex} is not in the local chain. Sync the chain (option 34) and try again.";
+                return false;
+            }
+            if (block.Hash != _hashingService.ComputeBlockHash(block))
+            {
+                message = $"Local block #{blockIndex} is corrupted (hash mismatch).";
+                return false;
+            }
+            if (peerBlockHash != null && peerBlockHash != block.Hash)
+            {
+                message = $"Block #{blockIndex} hash differs from the peer's (different forks). Sync the chain first.";
+                return false;
+            }
+            if (!_merkleService.VerifyProof(tx, proof, block.MerkleRoot))
+            {
+                message = "Proof does NOT match the MerkleRoot of the local block.";
+                return false;
+            }
+
+            message = $"Proof is valid for MerkleRoot of local block #{blockIndex}.";
+            return true;
+        }
         // ---------------------------------------------------------------- перевірки ланцюга
 
         // Приймає блок, отриманий від іншого вузла (P2P): перевіряє його і додає в ланцюг
@@ -320,14 +472,11 @@ namespace BlockChainP33.Services
                 Mempool.RemoveTransactions(block.Transactions); // ці транзакції вже підтверджені
                 RevalidateMempool();                            // решта могла стати недійсною
                 AdjustDifficulty();
+                ChainChanged?.Invoke();
                 return true;
             }
         }
 
-        
-        
-        
-        
         // Повна перевірка блоку відносно ланцюга, до якого його додають
         private bool ValidateBlock(Block block, List<Block> chain, out string error)
         {
@@ -431,6 +580,7 @@ namespace BlockChainP33.Services
                 foreach (var tx in transactions)
                     AddTransaction(tx); // з перевіркою підпису та балансу
 
+                ChainChanged?.Invoke();
                 return true;
             }
         }

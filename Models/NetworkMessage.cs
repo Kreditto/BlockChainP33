@@ -6,6 +6,7 @@ namespace BlockChainP33.Models
     public class NetworkMessage
     {
         public string Type { get; set; } = string.Empty;
+        public int SenderPort { get; set; }
         public JsonElement Data { get; set; }
     }
 }

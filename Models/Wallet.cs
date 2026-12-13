@@ -30,5 +30,7 @@ namespace BlockChainP33.Models
                 ecdsa.ImportECPrivateKey(PrivateKey, out _); //Считування приватного ключа
             return ecdsa.SignData(data, HashAlgorithmName.SHA256);
         }
+        // Тільки для локального збереження у файл ноди
+        public byte[] ExportPrivateKey() => PrivateKey;
     }
 }

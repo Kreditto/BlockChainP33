@@ -361,3 +361,10 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+
+# Стан нод і ключі гаманців
+data/
+**/data/
+node-*/
+wallets*.json
+*.key
