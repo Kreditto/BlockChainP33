@@ -125,6 +125,14 @@ namespace BlockChainP33.Services
                     // Відповідь на PING читає той, хто його надсилав (у тому самому з'єднанні)
                     return null;
 
+                case "GET_CHAIN":
+                    // ToList() - копія, щоб майнінг не змінив список під час серіалізації
+                    return CreateMessage("CHAIN", _blockChain.Chain.ToList());
+
+                case "CHAIN":
+                    HandleChain(message.Data);
+                    return null;
+
                 default:
                     Console.WriteLine($"\n[P2P] Unknown message type: {message.Type}");
                     return null;
@@ -144,6 +152,19 @@ namespace BlockChainP33.Services
                 Console.WriteLine($"\n[P2P] Block #{block.Index} received and added to the chain.");
             else
                 Console.WriteLine($"\n[P2P] Block #{block.Index} rejected: {error}");
+        }
+
+
+        private void HandleChain(JsonElement data)
+        {
+            var newChain = data.Deserialize<List<Block>>();
+            if (newChain == null)
+                return;
+
+            if (_blockChain.TryReplaceChain(newChain))
+                Console.WriteLine($"[P2P] Chain replaced. Blocks: {newChain.Count}");
+            else
+                Console.WriteLine("[P2P] Received chain was not accepted.");
         }
 
         // ------------------------------------------------------------ клієнт
@@ -252,6 +273,49 @@ namespace BlockChainP33.Services
         public async Task CheckPeersAsync()
         {
             await Task.WhenAll(Peers.Select(PingPeerAsync));
+        }
+
+        // ------------------------------------------------------------ синхронізація
+
+        public async Task SyncChainAsync()
+        {
+            var peers = Peers;
+            if (peers.Count == 0)
+            {
+                Console.WriteLine("No peers registered.");
+                return;
+            }
+
+            foreach (var peer in peers)
+            {
+                using var client = new TcpClient();
+                try
+                {
+                    var response = await RequestChainAsync(client, peer)
+                        .WaitAsync(TimeSpan.FromSeconds(10));
+
+                    if (response?.Type == "CHAIN")
+                        ProcessMessage(response);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[P2P] Sync with {peer.Ip}:{peer.Port} failed: {ex.Message}");
+                }
+            }
+        }
+
+        // Надсилає GET_CHAIN і читає відповідь у тому самому з'єднанні
+        private static async Task<NetworkMessage?> RequestChainAsync(TcpClient client, PeerInfo peer)
+        {
+            await client.ConnectAsync(peer.Ip, peer.Port);
+            using var stream = client.GetStream();
+            using var writer = new StreamWriter(stream, Utf8) { AutoFlush = true };
+            using var reader = new StreamReader(stream, Utf8);
+
+            await writer.WriteLineAsync(JsonSerializer.Serialize(CreateMessage("GET_CHAIN", "")));
+            var line = await reader.ReadLineAsync();
+
+            return string.IsNullOrWhiteSpace(line) ? null : JsonSerializer.Deserialize<NetworkMessage>(line);
         }
     }
 }

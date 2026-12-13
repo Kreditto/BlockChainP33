@@ -574,6 +574,7 @@ while (true)
     Console.WriteLine("25. Verify transaction in chain (Merkle proof)");
     Console.WriteLine("26. Check Peers (PING/PONG)");
     Console.WriteLine("27. Add peer");
+    Console.WriteLine("28. Sync Chain");
     var enter = Console.ReadLine();
 
     try
@@ -719,6 +720,9 @@ while (true)
                 break;
             case "27":
                 AddPeerMenu();
+                break;
+            case "28":
+                await p2pService.SyncChainAsync();
                 break;
             default:
                 Console.WriteLine("Invalid option. Please try again.");

@@ -423,6 +423,9 @@ namespace BlockChainP33.Services
                     .ToList();
 
                 Chain = new List<Block>(newChain);
+                // складність має відповідати новому ланцюгу, інакше блоки сусіда можуть відхилятися
+                _difficulty = Chain[Chain.Count - 1].Difficulty;
+                AdjustDifficulty();
 
                 Mempool.RemoveTransactions(Mempool.Pending.ToList());
                 foreach (var tx in transactions)
