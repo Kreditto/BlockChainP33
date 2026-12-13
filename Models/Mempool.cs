@@ -1,29 +1,20 @@
 ﻿using BlockChainP33.Services;
-using System;
-using System.Collections.Generic;
-using System.Text;
-using System.Transactions;
 
 namespace BlockChainP33.Models
 {
     public class Mempool
     {
-        //Колекція для зберігання транзакцій, які ще не були додані до блоку
-
+        //Колекція транзакцій, які ще не потрапили до блоку
         private readonly List<Transaction> _transactions;
-        //Сервіс для роботи з транзакціями, який використовується для перевірки валідності транзакцій перед додаванням їх до мемпулу
-
         private readonly TransactionService _transactionService;
-
-        //Об'єкт для блокування: майнінг іде у фоновому потоці, а транзакції додаються з меню
-        private readonly object _lock = new object();
-        // Час додавання кожної транзакції (за Id)
+        //Час додавання кожної транзакції (за Id)
         private readonly Dictionary<string, DateTime> _addedAt = new();
+        //Майнінг іде у фоновому потоці, а транзакції додаються з меню
+        private readonly object _lock = new object();
 
-        // Термін життя транзакції в мемпулі
+        //Термін життя транзакції в мемпулі
         public TimeSpan TransactionTtl { get; set; } = TimeSpan.FromSeconds(60);
-
-        // Скільки транзакцій видалено через прострочення за весь час
+        //Скільки транзакцій видалено через прострочення за весь час
         public int TotalExpired { get; private set; }
 
         public Mempool(TransactionService transactionService)
@@ -32,12 +23,12 @@ namespace BlockChainP33.Models
             _transactionService = transactionService;
         }
 
-        //Кількість транзакцій у мемпулі
         public int Count
         {
             get { lock (_lock) { return _transactions.Count; } }
         }
-        //Повертає копію списку транзакцій, щоб її можна було безпечно перебирати, поки інший потік змінює мемпул
+
+        //Копія списку, яку безпечно перебирати, поки інший потік змінює мемпул
         public IReadOnlyList<Transaction> Pending
         {
             get { lock (_lock) { return _transactions.ToList().AsReadOnly(); } }
@@ -45,7 +36,6 @@ namespace BlockChainP33.Models
 
         public (bool isValid, string errorMessage) AddTransaction(Transaction transaction)
         {
-            //Перевірка валідності транзакції перед додаванням її до мемпулу
             var validationResult = _transactionService.ValidateTransaction(transaction);
             if (!validationResult.isValid)
             {
@@ -57,18 +47,18 @@ namespace BlockChainP33.Models
                 {
                     return (false, "Transaction already exists in the mempool.");
                 }
-                //Додавання транзакції до мемпулу
                 _transactions.Add(transaction);
-                _addedAt[transaction.Id] = DateTime.UtcNow;   // запам'ятовуємо час додавання
+                _addedAt[transaction.Id] = DateTime.UtcNow;
             }
             return (true, null);
         }
 
+        //Майнер бере транзакції з найбільшою комісією
         public List<Transaction> PeekTransactions(int max)
         {
             lock (_lock)
             {
-                return _transactions.Take(max).ToList();
+                return _transactions.OrderByDescending(t => t.Fee).Take(max).ToList();
             }
         }
 
@@ -79,11 +69,11 @@ namespace BlockChainP33.Models
             {
                 _transactions.RemoveAll(t => idsToRemove.Contains(t.Id));
                 foreach (var id in idsToRemove)
-                { _addedAt.Remove(id); }
+                    _addedAt.Remove(id);
             }
         }
 
-        // Видаляє прострочені транзакції, повертає їх кількість
+        //Видаляє прострочені транзакції, повертає їх кількість
         public int RemoveExpired()
         {
             lock (_lock)
@@ -104,7 +94,7 @@ namespace BlockChainP33.Models
             }
         }
 
-        // Скільки транзакція вже чекає в мемпулі
+        //Скільки транзакція вже чекає в мемпулі
         public TimeSpan GetWaitTime(Transaction tx)
         {
             lock (_lock)
@@ -114,9 +104,5 @@ namespace BlockChainP33.Models
                     : TimeSpan.Zero;
             }
         }
-
-
     }
-
-
 }

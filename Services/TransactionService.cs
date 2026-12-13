@@ -1,7 +1,4 @@
 ﻿using BlockChainP33.Models;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace BlockChainP33.Services
 {
@@ -10,9 +7,9 @@ namespace BlockChainP33.Services
         private readonly WalletService _walletService = new WalletService();
         private readonly BalanceService _balanceService = new BalanceService();
 
-        public Transaction CreateTransaction(string from, string to, decimal amount, Wallet wallet)
+        public Transaction CreateTransaction(string from, string to, decimal amount, Wallet wallet, decimal fee = 0)
         {
-            var tx = new Transaction(from, to, amount, wallet.PublicKey);
+            var tx = new Transaction(from, to, amount, wallet.PublicKey, fee);
             tx.Signature = wallet.Sign(tx.GetDataToSign());
             var validationResult = ValidateTransaction(tx);
             if (!validationResult.isValid)
@@ -21,82 +18,63 @@ namespace BlockChainP33.Services
             }
             return tx;
         }
+
+        // Перевірка самої транзакції (без балансу)
         public (bool isValid, string errorMessage) ValidateTransaction(Transaction transaction)
         {
-            //Перевірка, чи є транзакція coinbase (створена як винагорода за майнінг блоку)
+            if (transaction == null)
+                return (false, "Transaction is required.");
+
+            // Coinbase створюється протоколом, підпису в неї немає
             if (transaction.IsCoinbase)
-            {
-                return (true, string.Empty); // Coinbase transactions are always valid in terms of balance
-            }
+                return (true, string.Empty);
+
             if (string.IsNullOrWhiteSpace(transaction.From))
-{
                 return (false, "Sender address is required.");
-            }
             if (string.IsNullOrWhiteSpace(transaction.To))
-            {
                 return (false, "Recipient address is required.");
-            }
             if (transaction.Amount <= 0)
-            {
                 return (false, "Transaction amount must be greater than zero.");
-            }
+            if (transaction.Fee < 0)
+                return (false, "Transaction fee cannot be negative.");
+            // Amount + Fee > MaxValue переписано так, щоб сама перевірка не кидала OverflowException
+            if (transaction.Amount > decimal.MaxValue - transaction.Fee)
+                return (false, "Transaction amount and fee exceed maximum allowed value.");
             if (transaction.PublicKey == null || transaction.PublicKey.Length == 0)
-            {
                 return (false, "Public key is required.");
-            }
             if (transaction.Signature == null || transaction.Signature.Length == 0)
-            {
                 return (false, "Signature is required.");
-            }
+
+            // Рівень 1: підпис має відповідати даним (змінена сума -> недійсний підпис)
             if (!_walletService.VerifySignature(transaction.GetDataToSign(), transaction.Signature, transaction.PublicKey))
-            {
                 return (false, "Invalid signature.");
-            }
+
+            if (!WalletService.IsValidAddress(transaction.From))
+                return (false, "Invalid sender address.");
+            if (!WalletService.IsValidAddress(transaction.To))
+                return (false, "Invalid recipient address.");
+
+            // Рівень 2: ключ, яким підписано, має належати відправнику From
             if (_walletService.GetAddress(transaction.PublicKey) != transaction.From)
-            {
                 return (false, "Public key does not match sender address.");
-            }
+
             return (true, string.Empty);
-
         }
 
-        public bool HasSufficientBalance(string address, decimal amount, List<Block> chain, List<Transaction> mempool) //todo Додати перевірку мемпулу транзакцій
+        // Перевірка транзакції разом з балансом. mempool - транзакції, які вже резервують кошти відправника
+        public (bool isValid, string errorMessage) ValidateTransactionBalance(Transaction transaction, List<Block> chain, List<Transaction> mempool)
         {
-
-            var balance = _balanceService.GetBalance(address, chain);
-            foreach (var transaction in mempool)
-            {
-                if (transaction.From == address)
-                {
-                    balance -= transaction.Amount; //Враховуємо транзакції з мемпулу, які ще не додані до блокчейну
-                }
-            }
-            return balance >= amount; //Перевіряємо, чи достатньо балансу для здійснення транзакції
-        }
-
-        //Метод для перевірки, чи має певна адреса достатньо балансу для здійснення транзакції
-        public (bool isValid, string errorMessage) ValidateBalance(Transaction transaction, List<Block> chain, List<Transaction> mempool)
-        {
-            //Перевірка, чи є транзакція coinbase (створена як винагорода за майнінг блоку)
             if (transaction.IsCoinbase)
-            {
-                return (true, string.Empty); // Coinbase transactions are always valid in terms of balance
-            }
+                return (true, string.Empty);
 
-            if (!HasSufficientBalance(transaction.From, transaction.Amount, chain, mempool))
-            {
-                return (false, "Insufficient balance for the transaction.");
-            }
-
-            //Перевірка, чи є транзакція coinbase (створена як винагорода за майнінг блоку)
             var validationResult = ValidateTransaction(transaction);
             if (!validationResult.isValid)
-            {
                 return validationResult;
-            }
+
+            if (!_balanceService.HasSufficientBalance(transaction.From, transaction.Amount + transaction.Fee, chain, mempool))
+                return (false, "Insufficient balance for the transaction.");
 
             return (true, string.Empty);
         }
-
     }
 }

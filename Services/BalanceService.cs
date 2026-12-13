@@ -1,39 +1,47 @@
 ﻿using BlockChainP33.Models;
-using System;
-using System.Collections.Generic;
-using System.Text;
 
 namespace BlockChainP33.Services
 {
-     public class BalanceService
-     {
-        //Метод для отримання балансу певної адреси на основі списку блоків у блокчейні
+    public class BalanceService
+    {
+        //Баланс адреси = усе отримане мінус усе відправлене (разом з комісіями)
         public decimal GetBalance(string address, List<Block> chain)
         {
-            decimal balance = 0; //Ініціалізуємо баланс на е
+            decimal balance = 0;
             foreach (var block in chain)
             {
                 foreach (var transaction in block.Transactions)
                 {
                     if (transaction.From == address)
                     {
-                        balance -= transaction.Amount; //Якщо адреса є відправником, зменшуємо баланс на суму транзакції
+                        balance -= transaction.Amount + transaction.Fee;
                     }
                     if (transaction.To == address)
                     {
-                        balance += transaction.Amount; //Якщо адреса с отримувачем, збільшуємо баланс на суму транзакції
+                        balance += transaction.Amount;
                     }
-
                 }
             }
             return balance;
         }
 
-        //Метод для перевірки, чи має певна адреса достатньо балансу для здійснення транзакції  
-        public bool HasSufficientBalance(string address, decimal amount, List<Block> chain) //todo Додати перевірку мемпулу транзакцій
+        //amount - уже повна вартість (сума + комісія); mempool - транзакції, що резервують кошти
+        public bool HasSufficientBalance(string address, decimal amount, List<Block> chain, List<Transaction> mempool)
         {
             var balance = GetBalance(address, chain);
-            return balance >= amount; //Перевіряємо, чи достатньо балансу для здійснення транзакції
+            foreach (var transaction in mempool)
+            {
+                if (transaction.From == address)
+                {
+                    balance -= transaction.Amount + transaction.Fee;
+                }
+            }
+            return balance >= amount;
         }
-     }
+
+        public bool HasSufficientBalance(string address, decimal amount, List<Block> chain)
+        {
+            return HasSufficientBalance(address, amount, chain, new List<Transaction>());
+        }
+    }
 }

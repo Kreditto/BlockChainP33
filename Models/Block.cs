@@ -23,5 +23,7 @@ namespace BlockChainP33.Models
         //Тривалість майнінгу блоку
         public decimal MiningDuration { get; set; }
         public int Difficulty { get; set; }
+        //Корінь дерева Меркла: хеш усіх транзакцій блоку
+        public string MerkleRoot { get; set; }
     }
 }

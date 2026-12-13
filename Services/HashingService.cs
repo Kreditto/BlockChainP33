@@ -26,9 +26,8 @@ namespace BlockChainP33.Services
             return ComputeHash($"{prefix}{nonce}{difficulty}{author}");
         }
 
-        private string ComputeHash(string data)
+        public string ComputeHash(string data)
         {
-            // Використовуємо SHA256 для обчислення хешу
             using (var sha256 = SHA256.Create())
             {
                 var bytes = Encoding.UTF8.GetBytes(data);
